@@ -1526,8 +1526,18 @@ impl Bot {
             if let Some(mut noise) = self.clickpack.noise.clone() {
                 noise.set_volume(self.conf.noise_volume as f32);
                 noise.set_loop_enabled(true);
-                let frames = noise.frames.len().saturating_sub(1);
-                noise.set_loop_index(0..=frames);
+                // kittyaudio only checks the loop end once per *output* frame, but the
+                // read position can advance several source frames per output frame
+                // (noise sample rate higher than the device's, or noise speed > 1).
+                // with the loop end on the very last frame, the position can jump past
+                // it straight to "finished" and the mixer drops the sound for good.
+                // end the loop a few frames early so it always wraps around.
+                let len = noise.frames.len();
+                let margin = ((self.conf.noise_speedhack.abs().max(1.0) * 64.0).ceil()
+                    as usize)
+                    .min(len / 2);
+                let loop_end = len.saturating_sub(margin + 1);
+                noise.set_loop_index(0..=loop_end);
                 noise.set_playback_rate(PlaybackRate::Factor(self.conf.noise_speedhack));
                 *noise_sound = Some(self.mixer.play(noise.sound));
             }
@@ -1539,7 +1549,7 @@ impl Bot {
                 // FMOD_Sound_GetLength(noise.fmod_sound, &mut length, FMOD_TIMEUNIT_PCM);
 
                 // set loop points for sound
-                FMOD_Sound_SetLoopCount(noise.fmod_sound, i32::MAX);
+                FMOD_Sound_SetLoopCount(noise.fmod_sound, -1);
                 // FMOD_Sound_SetLoopPoints(
                 //     noise.fmod_sound,
                 //     0,
@@ -1560,7 +1570,11 @@ impl Bot {
                 // update channel
                 FMOD_Channel_SetVolume(*fmodn, self.conf.noise_volume as _);
                 // FMOD_Channel_SetLoopPoints(*fmodn, 0, FMOD_TIMEUNIT_PCM, 1024, FMOD_TIMEUNIT_PCM);
-                FMOD_Channel_SetLoopCount(*fmodn, i32::MAX);
+                // sounds are created with FMOD_LOOP_OFF, and FMOD ignores the loop count
+                // unless the channel is in a looping mode, so switch it to FMOD_LOOP_NORMAL
+                // first. -1 means loop forever.
+                FMOD_Channel_SetMode(*fmodn, FMOD_LOOP_NORMAL);
+                FMOD_Channel_SetLoopCount(*fmodn, -1);
                 FMOD_Channel_SetPitch(*fmodn, self.conf.noise_speedhack as f32);
                 FMOD_System_Update(*self.system);
             }
